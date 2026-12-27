@@ -1,0 +1,10 @@
+bin/
+obj/
+TestResults/
+.idea/
+.vs/
+*.user
+*.DotSettings.user
+.DS_Store
+.env
+.env.*

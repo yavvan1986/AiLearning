@@ -1,0 +1,22 @@
+@ComplaintClassifier_HostAddress = http://localhost:5247
+
+GET {{ComplaintClassifier_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
+
+POST {{ComplaintClassifier_HostAddress}}/api/complaints/analyze
+Content-Type: application/json
+
+{
+  "complaint": "I was charged twice and would like a refund."
+}
+
+###
+
+POST {{ComplaintClassifier_HostAddress}}/api/complaints/analyze
+Content-Type: application/json
+
+{
+  "complaint": "   "
+}
