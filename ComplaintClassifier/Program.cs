@@ -1,33 +1,62 @@
+using System.Net.Http.Headers;
 using ComplaintClassifier.Services;
-using OpenAI.Chat;
 
 var builder = WebApplication.CreateBuilder(args);
+
+if (builder.Environment.IsEnvironment("LiveMode"))
+{
+    // Load local secrets and keep environment variables and command-line arguments higher priority.
+    builder.Configuration
+        .AddUserSecrets<Program>(optional: true)
+        .AddEnvironmentVariables()
+        .AddCommandLine(args);
+}
 
 // Add services to the container.
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 builder.Services.AddOpenApi();
 builder.Services.AddControllers();
 
-if (builder.Configuration.GetValue<bool>("OpenAI:UseMock"))
+if (builder.Configuration.GetValue<bool>("LLM:UseMock"))
 {
     builder.Services.AddSingleton<IComplaintAnalysisService, MockComplaintAnalysisService>();
 }
 else
 {
-    var apiKey = builder.Configuration["OpenAI:ApiKey"] ?? builder.Configuration["OPENAI_API_KEY"];
+    var provider = builder.Configuration["LLM:Provider"];
+    if (!string.Equals(provider, "OpenRouter", StringComparison.OrdinalIgnoreCase))
+    {
+        throw new InvalidOperationException("Set LLM:Provider to OpenRouter to use live classification.");
+    }
+
+    var apiKey = builder.Configuration["OpenRouter:ApiKey"];
     if (string.IsNullOrWhiteSpace(apiKey))
     {
-        throw new InvalidOperationException("Set OpenAI:ApiKey or OPENAI_API_KEY to use live classification.");
+        throw new InvalidOperationException("Set OpenRouter:ApiKey to use live classification.");
     }
 
-    var model = builder.Configuration["OpenAI:Model"];
+    var model = builder.Configuration["LLM:Model"];
     if (string.IsNullOrWhiteSpace(model))
     {
-        throw new InvalidOperationException("Set OpenAI:Model to a model that supports structured outputs.");
+        throw new InvalidOperationException("Set LLM:Model to an OpenRouter model that supports structured outputs.");
     }
 
-    builder.Services.AddSingleton(_ => new ChatClient(model, apiKey));
-    builder.Services.AddSingleton<IComplaintAnalysisService, ComplaintAnalysisService>();
+    var baseUrl = builder.Configuration["LLM:BaseUrl"]?.TrimEnd('/');
+    if (!Uri.TryCreate(baseUrl + "/", UriKind.Absolute, out var baseAddress) ||
+        baseAddress != new Uri("https://openrouter.ai/api/v1/"))
+    {
+        throw new InvalidOperationException("Set LLM:BaseUrl to https://openrouter.ai/api/v1 for OpenRouter.");
+    }
+
+    builder.Services.AddHttpClient("OpenRouter", client =>
+        {
+            client.BaseAddress = baseAddress;
+            client.Timeout = TimeSpan.FromSeconds(30);
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
+        })
+        .RemoveAllLoggers()
+        .AddTypedClient<IComplaintAnalysisService>((client, services) => new OpenRouterComplaintAnalysisService(
+            client, model, services.GetRequiredService<ILogger<OpenRouterComplaintAnalysisService>>()));
 }
 
 var app = builder.Build();
