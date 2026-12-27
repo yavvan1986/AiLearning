@@ -4,6 +4,7 @@ using System.Text.Json;
 using ComplaintClassifier.Models;
 using ComplaintClassifier.Services;
 using Microsoft.Extensions.Logging.Abstractions;
+using Polly;
 using Xunit;
 
 namespace ComplaintClassifier.Tests;
@@ -166,7 +167,8 @@ public sealed class OpenRouterComplaintAnalysisServiceTests : IDisposable
     }
 
     private OpenRouterComplaintAnalysisService CreateService() =>
-        new(httpClient, Model, NullLogger<OpenRouterComplaintAnalysisService>.Instance);
+        new(httpClient, Model, ResiliencePipeline<HttpResponseMessage>.Empty,
+            NullLogger<OpenRouterComplaintAnalysisService>.Instance);
 
     private static HttpResponseMessage Completion(string? content, string finishReason = "stop", string? refusal = null)
     {

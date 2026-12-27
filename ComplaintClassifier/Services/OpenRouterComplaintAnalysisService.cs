@@ -1,12 +1,15 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using ComplaintClassifier.Models;
+using Polly;
+using Polly.Timeout;
 
 namespace ComplaintClassifier.Services;
 
 public sealed class OpenRouterComplaintAnalysisService(
     HttpClient httpClient,
     string model,
+    ResiliencePipeline<HttpResponseMessage> httpPipeline,
     ILogger<OpenRouterComplaintAnalysisService> logger) : IComplaintAnalysisService
 {
     private const string Instructions = """
@@ -60,7 +63,9 @@ public sealed class OpenRouterComplaintAnalysisService(
 
         try
         {
-            using var response = await httpClient.PostAsJsonAsync("chat/completions", request, cancellationToken);
+            using var response = await httpPipeline.ExecuteAsync(
+                async attemptToken => await httpClient.PostAsJsonAsync("chat/completions", request, attemptToken),
+                cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
                 logger.LogWarning("OpenRouter request failed with HTTP status {StatusCode}.", (int)response.StatusCode);
@@ -97,6 +102,12 @@ public sealed class OpenRouterComplaintAnalysisService(
         catch (JsonException)
         {
             logger.LogWarning("OpenRouter returned unreadable JSON.");
+            throw new ComplaintAnalysisException();
+        }
+        catch (TimeoutRejectedException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            logger.LogWarning("The OpenRouter request timed out.");
             throw new ComplaintAnalysisException();
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)

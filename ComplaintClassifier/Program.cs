@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using ComplaintClassifier.Services;
+using Polly;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -48,15 +49,18 @@ else
         throw new InvalidOperationException("Set LLM:BaseUrl to https://openrouter.ai/api/v1 for OpenRouter.");
     }
 
+    builder.Services.AddSingleton(OpenRouterResilience.Create(TimeProvider.System));
     builder.Services.AddHttpClient("OpenRouter", client =>
         {
             client.BaseAddress = baseAddress;
-            client.Timeout = TimeSpan.FromSeconds(30);
+            client.Timeout = Timeout.InfiniteTimeSpan;
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
         })
+        .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
         .RemoveAllLoggers()
         .AddTypedClient<IComplaintAnalysisService>((client, services) => new OpenRouterComplaintAnalysisService(
-            client, model, services.GetRequiredService<ILogger<OpenRouterComplaintAnalysisService>>()));
+            client, model, services.GetRequiredService<ResiliencePipeline<HttpResponseMessage>>(),
+            services.GetRequiredService<ILogger<OpenRouterComplaintAnalysisService>>()));
 }
 
 var app = builder.Build();
