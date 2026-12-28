@@ -1,5 +1,18 @@
 # Test results
 
+## Lesson 5
+
+Verified on `feature/step-4-function-calling-custom-tool` with the .NET 10 SDK.
+
+| Check | Result |
+| --- | --- |
+| `dotnet build ComplaintClassifier.csproj` | Passed with 0 warnings and 0 errors. |
+| `dotnet test tests/ComplaintClassifier.Tests/ComplaintClassifier.Tests.csproj` | 89 passed, 0 failed, 0 skipped. The 59 Lesson 4 cases and 30 new cases passed. |
+| Live direct classification | With `tool_choice: "auto"`, OpenRouter returned HTTP 200 and `finish_reason: "stop"` in one request for the duplicate subscription charge example. The classification was `billing` with `medium` urgency. |
+| Live tool round trip | A temporary trace set the first request to `tool_choice: "required"`. OpenRouter returned HTTP 200 and requested `lookup_department_guidance` for `billing`. The service ran the local lookup and sent a follow-up with the matching `tool_call_id` and `tool_choice: "none"`. OpenRouter returned HTTP 200 and `finish_reason: "stop"` with the final classification. Both turns used `nvidia/nemotron-3.5-super-vl:free` through `openrouter/free`. |
+
+The automated tests used a fake HTTP handler and required no OpenRouter credentials. They covered the tool definition, conversation history and tool-call ID, rejection of invalid arguments and repeated calls, and retry and cancellation behavior on the follow-up. The live traces were separate from the automated suite.
+
 ## Lesson 4
 
 Verified on `feature/step-3-LLM-reliability-provider` with the .NET 10 SDK.
