@@ -81,6 +81,36 @@ public sealed class OpenRouterResilienceTests
     }
 
     [Theory]
+    [InlineData(HttpStatusCode.OK)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    public async Task Polly_disposes_intermediate_responses_and_returns_the_final_response_open(
+        HttpStatusCode finalStatus)
+    {
+        var first = new TrackedResponse(HttpStatusCode.TooManyRequests);
+        first.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(1));
+        var second = new TrackedResponse(HttpStatusCode.BadGateway);
+        second.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.Zero);
+        var final = new TrackedResponse(finalStatus) { Content = new StringContent("final response") };
+        var responses = new[] { first, second, final };
+        var attempts = 0;
+
+        var pending = OpenRouterResilience.Create(clock)
+            .ExecuteAsync(_ => ValueTask.FromResult<HttpResponseMessage>(responses[attempts++]))
+            .AsTask();
+
+        Assert.Equal(1, attempts);
+        Assert.Equal(1, first.DisposeCount);
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        using var result = await pending.WaitAsync(TestGuard);
+        Assert.Equal(3, attempts);
+        Assert.Equal(1, second.DisposeCount);
+        Assert.Same(final, result);
+        Assert.Equal(0, final.DisposeCount);
+        Assert.Equal("final response", await result.Content.ReadAsStringAsync());
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Retry_after_waits_for_the_requested_delay(bool useDate)
@@ -272,6 +302,21 @@ public sealed class OpenRouterResilienceTests
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
             respond(Interlocked.Increment(ref attempts), request, token);
+    }
+
+    private sealed class TrackedResponse(HttpStatusCode status) : HttpResponseMessage(status)
+    {
+        public int DisposeCount { get; private set; }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                DisposeCount++;
+            }
+
+            base.Dispose(disposing);
+        }
     }
 
     private sealed class StalledContent : HttpContent
