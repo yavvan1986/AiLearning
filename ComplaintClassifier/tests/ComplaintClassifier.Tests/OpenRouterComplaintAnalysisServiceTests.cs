@@ -79,7 +79,8 @@ public sealed class OpenRouterComplaintAnalysisServiceTests : IDisposable
             return Completion(ValidAnalysis);
         };
 
-        var result = await CreateService().AnalyzeAsync(Complaint, CancellationToken.None);
+        var result = await CreateService(lookup: (_, _) => throw new InvalidOperationException("Unexpected tool call."))
+            .AnalyzeAsync(Complaint, CancellationToken.None);
 
         Assert.Equal(new ComplaintAnalysis("dispute charge", "billing", "medium"), result);
         Assert.Equal(1, model.RequestCount);
@@ -98,7 +99,7 @@ public sealed class OpenRouterComplaintAnalysisServiceTests : IDisposable
             using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
             var root = body.RootElement;
             Assert.Equal(Model, root.GetProperty("model").GetString());
-            Assert.Equal("none", root.GetProperty("tool_choice").GetString());
+            Assert.Equal("auto", root.GetProperty("tool_choice").GetString());
             Assert.Single(root.GetProperty("tools").EnumerateArray());
             Assert.True(root.GetProperty("response_format").GetProperty("json_schema").GetProperty("strict").GetBoolean());
             Assert.True(root.GetProperty("provider").GetProperty("require_parameters").GetBoolean());
@@ -130,10 +131,60 @@ public sealed class OpenRouterComplaintAnalysisServiceTests : IDisposable
             return Completion(ValidAnalysis);
         };
 
-        var analysis = await CreateService().AnalyzeAsync(Complaint, CancellationToken.None);
+        var departments = new List<string>();
+        var analysis = await CreateService(lookup: (department, token) =>
+        {
+            departments.Add(department);
+            return DepartmentGuidanceTool.Lookup(department, token);
+        }).AnalyzeAsync(Complaint, CancellationToken.None);
 
         Assert.Equal(new ComplaintAnalysis("dispute charge", "billing", "medium"), analysis);
+        Assert.Equal(["billing"], departments);
         Assert.Equal(2, model.RequestCount);
+    }
+
+    [Fact]
+    public async Task Executes_two_tool_steps_in_order_and_preserves_both_results()
+    {
+        const string shippingCallId = "call_shipping";
+        model.Respond = async (request, token) =>
+        {
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            var root = body.RootElement;
+            Assert.Equal("auto", root.GetProperty("tool_choice").GetString());
+            var messages = root.GetProperty("messages");
+            if (model.RequestCount == 1)
+            {
+                Assert.Equal(2, messages.GetArrayLength());
+                return ToolCompletion();
+            }
+
+            Assert.Equal(CallId, messages[2].GetProperty("tool_calls")[0].GetProperty("id").GetString());
+            Assert.Equal(CallId, messages[3].GetProperty("tool_call_id").GetString());
+            Assert.Equal("billing guidance", messages[3].GetProperty("content").GetString());
+            if (model.RequestCount == 2)
+            {
+                Assert.Equal(4, messages.GetArrayLength());
+                return ToolCompletion(arguments: """{"department":"shipping"}""", callId: shippingCallId);
+            }
+
+            Assert.Equal(6, messages.GetArrayLength());
+            Assert.Equal(shippingCallId, messages[4].GetProperty("tool_calls")[0].GetProperty("id").GetString());
+            Assert.Equal(shippingCallId, messages[5].GetProperty("tool_call_id").GetString());
+            Assert.Equal("shipping guidance", messages[5].GetProperty("content").GetString());
+            return Completion(ValidAnalysis);
+        };
+
+        var departments = new List<string>();
+        var result = await CreateService(lookup: (department, _) =>
+        {
+            departments.Add(department);
+            return $"{department} guidance";
+        }).AnalyzeAsync(Complaint, CancellationToken.None);
+
+        Assert.Equal(["billing", "shipping"], departments);
+        Assert.Equal(3, model.RequestCount);
+        Assert.Equal("billing", result.Department);
     }
 
     [Theory]
@@ -153,9 +204,14 @@ public sealed class OpenRouterComplaintAnalysisServiceTests : IDisposable
     {
         model.Respond = (_, _) => Task.FromResult(ToolCompletion(toolName, arguments));
 
-        await Assert.ThrowsAsync<ComplaintAnalysisException>(
-            () => CreateService().AnalyzeAsync(Complaint, CancellationToken.None));
+        var toolExecutions = 0;
+        await Assert.ThrowsAsync<ComplaintAnalysisException>(() => CreateService(lookup: (_, _) =>
+        {
+            toolExecutions++;
+            return "Unexpected tool result.";
+        }).AnalyzeAsync(Complaint, CancellationToken.None));
 
+        Assert.Equal(0, toolExecutions);
         Assert.Equal(1, model.RequestCount);
     }
 
@@ -179,13 +235,143 @@ public sealed class OpenRouterComplaintAnalysisServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task A_second_tool_request_is_rejected()
+    public async Task A_second_tool_request_is_rejected_when_the_configured_maximum_is_one()
+    {
+        model.Respond = (_, _) => Task.FromResult(ToolCompletion(callId: $"call_{model.RequestCount}"));
+
+        await Assert.ThrowsAsync<ComplaintAnalysisException>(() =>
+            CreateService(options: new ComplaintAgentOptions { MaxToolExecutions = 1 })
+                .AnalyzeAsync(Complaint, CancellationToken.None));
+
+        Assert.Equal(2, model.RequestCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task At_the_default_limit_the_model_can_finish_but_cannot_execute_a_fourth_tool(bool asksAgain)
+    {
+        const int maxToolExecutions = 3;
+        model.Respond = async (request, token) =>
+        {
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            var root = body.RootElement;
+            var messages = root.GetProperty("messages");
+            Assert.Equal(2 * model.RequestCount, messages.GetArrayLength());
+            var isFinalRequest = model.RequestCount == maxToolExecutions + 1;
+            Assert.Equal(isFinalRequest ? "none" : "auto", root.GetProperty("tool_choice").GetString());
+
+            return isFinalRequest && !asksAgain
+                ? Completion(ValidAnalysis)
+                : ToolCompletion(callId: $"call_{model.RequestCount}");
+        };
+
+        var toolExecutions = 0;
+        var analysis = CreateService(lookup: (_, _) =>
+        {
+            toolExecutions++;
+            return "Billing guidance.";
+        }).AnalyzeAsync(Complaint, CancellationToken.None);
+
+        if (asksAgain)
+        {
+            await Assert.ThrowsAsync<ComplaintAnalysisException>(() => analysis);
+        }
+        else
+        {
+            Assert.Equal("billing", (await analysis).Department);
+        }
+
+        Assert.Equal(maxToolExecutions, toolExecutions);
+        Assert.Equal(maxToolExecutions + 1, model.RequestCount);
+    }
+
+    [Fact]
+    public async Task Does_not_execute_a_replayed_tool_call_id()
+    {
+        model.Respond = (_, _) => Task.FromResult(ToolCompletion());
+        var toolExecutions = 0;
+
+        await Assert.ThrowsAsync<ComplaintAnalysisException>(() => CreateService(lookup: (_, _) =>
+        {
+            toolExecutions++;
+            return "Billing guidance.";
+        }).AnalyzeAsync(Complaint, CancellationToken.None));
+
+        Assert.Equal(1, toolExecutions);
+        Assert.Equal(2, model.RequestCount);
+    }
+
+    [Fact]
+    public async Task Tool_failure_returns_the_existing_safe_error()
     {
         model.Respond = (_, _) => Task.FromResult(ToolCompletion());
 
-        await Assert.ThrowsAsync<ComplaintAnalysisException>(
-            () => CreateService().AnalyzeAsync(Complaint, CancellationToken.None));
+        var error = await Assert.ThrowsAsync<ComplaintAnalysisException>(() =>
+            CreateService(lookup: (_, _) => throw new InvalidOperationException("Private tool details."))
+                .AnalyzeAsync(Complaint, CancellationToken.None));
 
+        Assert.Equal("The complaint could not be classified.", error.Message);
+        Assert.Null(error.InnerException);
+        Assert.Equal(1, model.RequestCount);
+    }
+
+    [Fact]
+    public async Task Caller_cancellation_reaches_the_tool_and_prevents_the_follow_up()
+    {
+        model.Respond = (_, _) => Task.FromResult(ToolCompletion());
+        using var caller = new CancellationTokenSource();
+        CancellationToken observedToolToken = default;
+
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => CreateService(lookup: (_, token) =>
+        {
+            observedToolToken = token;
+            caller.Cancel();
+            token.ThrowIfCancellationRequested();
+            return "Unexpected result.";
+        }).AnalyzeAsync(Complaint, caller.Token));
+
+        Assert.True(observedToolToken.IsCancellationRequested);
+        Assert.Equal(caller.Token, error.CancellationToken);
+        Assert.Equal(1, model.RequestCount);
+    }
+
+    [Fact]
+    public async Task Execution_budget_is_shared_across_model_calls_and_tool_execution()
+    {
+        var clock = new FakeTimeProvider();
+        var followUpStarted = new TaskCompletionSource<CancellationToken>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        model.Respond = async (_, token) =>
+        {
+            if (model.RequestCount == 1)
+            {
+                clock.Advance(TimeSpan.FromSeconds(2));
+                return ToolCompletion();
+            }
+
+            followUpStarted.SetResult(token);
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return Completion(ValidAnalysis);
+        };
+        var service = CreateService(OpenRouterResilience.Create(clock),
+            options: new ComplaintAgentOptions { ExecutionBudget = TimeSpan.FromSeconds(5) },
+            clock: clock,
+            lookup: (_, _) =>
+            {
+                clock.Advance(TimeSpan.FromSeconds(2));
+                return "Billing guidance.";
+            });
+
+        var analysis = service.AnalyzeAsync(Complaint, CancellationToken.None);
+        var followUpToken = await followUpStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(followUpToken.IsCancellationRequested);
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        var error = await Assert.ThrowsAsync<ComplaintAnalysisException>(
+            () => analysis.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal("The complaint could not be classified.", error.Message);
+        Assert.True(followUpToken.IsCancellationRequested);
         Assert.Equal(2, model.RequestCount);
     }
 
@@ -371,8 +557,11 @@ public sealed class OpenRouterComplaintAnalysisServiceTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => analysis);
     }
 
-    private OpenRouterComplaintAnalysisService CreateService(ResiliencePipeline<HttpResponseMessage>? pipeline = null) =>
+    private OpenRouterComplaintAnalysisService CreateService(ResiliencePipeline<HttpResponseMessage>? pipeline = null,
+        ComplaintAgentOptions? options = null, TimeProvider? clock = null,
+        Func<string, CancellationToken, string>? lookup = null) =>
         new(httpClient, Model, pipeline ?? ResiliencePipeline<HttpResponseMessage>.Empty,
+            options ?? new ComplaintAgentOptions(), clock ?? TimeProvider.System, lookup ?? DepartmentGuidanceTool.Lookup,
             NullLogger<OpenRouterComplaintAnalysisService>.Instance);
 
     private static HttpResponseMessage ToolCompletion(

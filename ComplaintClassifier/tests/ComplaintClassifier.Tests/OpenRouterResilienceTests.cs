@@ -274,6 +274,7 @@ public sealed class OpenRouterResilienceTests
 
     private OpenRouterComplaintAnalysisService CreateService(HttpClient client) =>
         new(client, "openrouter/free", OpenRouterResilience.Create(clock),
+            new ComplaintAgentOptions(), clock, DepartmentGuidanceTool.Lookup,
             NullLogger<OpenRouterComplaintAnalysisService>.Instance);
 
     private static HttpClient CreateClient(HttpMessageHandler handler) => new(handler, disposeHandler: false)

@@ -20,5 +20,9 @@ public static class DepartmentGuidanceTool
 
     internal static bool Supports(string? department) => department is not null && Guidance.ContainsKey(department);
 
-    public static string Lookup(string department) => Guidance[department];
+    public static string Lookup(string department, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Guidance[department];
+    }
 }

@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using ComplaintClassifier.Services;
+using Microsoft.Extensions.Options;
 using Polly;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -49,7 +50,15 @@ else
         throw new InvalidOperationException("Set LLM:BaseUrl to https://openrouter.ai/api/v1 for OpenRouter.");
     }
 
-    builder.Services.AddSingleton(OpenRouterResilience.Create(TimeProvider.System));
+    builder.Services.AddOptions<ComplaintAgentOptions>()
+        .BindConfiguration(ComplaintAgentOptions.SectionName)
+        .Validate(options => options.MaxToolExecutions >= 0, "LLM:Agent:MaxToolExecutions must be zero or greater.")
+        .Validate(options => options.ExecutionBudget >= TimeSpan.FromMilliseconds(1) &&
+            options.ExecutionBudget <= TimeSpan.FromMilliseconds(uint.MaxValue - 1),
+            "LLM:Agent:ExecutionBudget must be a positive timer duration of at least one millisecond.")
+        .ValidateOnStart();
+    builder.Services.AddSingleton(TimeProvider.System);
+    builder.Services.AddSingleton(services => OpenRouterResilience.Create(services.GetRequiredService<TimeProvider>()));
     builder.Services.AddHttpClient("OpenRouter", client =>
         {
             client.BaseAddress = baseAddress;
@@ -60,6 +69,8 @@ else
         .RemoveAllLoggers()
         .AddTypedClient<IComplaintAnalysisService>((client, services) => new OpenRouterComplaintAnalysisService(
             client, model, services.GetRequiredService<ResiliencePipeline<HttpResponseMessage>>(),
+            services.GetRequiredService<IOptions<ComplaintAgentOptions>>().Value,
+            services.GetRequiredService<TimeProvider>(), DepartmentGuidanceTool.Lookup,
             services.GetRequiredService<ILogger<OpenRouterComplaintAnalysisService>>()));
 }
 
