@@ -1,5 +1,18 @@
 # Test results
 
+## Lesson 6
+
+Final verification on `feature/step-5-agent-loop` with the .NET 10 SDK. The application and test code were at commit `3e1e577`.
+
+| Command | Result |
+| --- | --- |
+| `dotnet build ComplaintClassifier.csproj` | Succeeded with 0 warnings and 0 errors. |
+| `dotnet test tests/ComplaintClassifier.Tests/ComplaintClassifier.Tests.csproj` | 96 passed, 0 failed, 0 skipped. |
+
+The offline xUnit suite exercised direct classification, one tool round trip, and two tool steps in order with both results preserved. It covered invalid tool names and arguments, duplicate call IDs, safe tool and provider failures, caller cancellation, and the final-answer turn at the execution limit. A fake clock verified that model calls and tool execution share the same overall deadline. The existing controller, mock, schema, and Polly tests also ran.
+
+Earlier Lesson 6 live traces were separate from this verification. The default `tool_choice: "auto"` run answered directly. A temporary demonstration required the first two tool turns and configured a two-tool budget. OpenRouter requested billing and shipping guidance in order, then returned a final classification. All three demonstration requests returned HTTP 200. The final verification made no live OpenRouter calls.
+
 ## Lesson 5
 
 Verified on `feature/step-4-function-calling-custom-tool` with the .NET 10 SDK.
