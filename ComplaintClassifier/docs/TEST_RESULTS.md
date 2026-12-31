@@ -1,5 +1,21 @@
 # Test results
 
+## Lesson 7
+
+Verified on `feature/step-6-microsoft-agent-framework` with the .NET 10 SDK.
+
+| Command | Result |
+| --- | --- |
+| `dotnet build` | Succeeded with 0 warnings and 0 errors. |
+| `dotnet test tests/ComplaintClassifier.Tests/ComplaintClassifier.Tests.csproj` | 99 passed, 0 failed, 0 skipped. |
+| Local mock HTTP smoke test | The app started without an OpenRouter API key. `POST /api/complaints/analyze` returned HTTP 200 with the expected `intent`, `department`, and `urgency`. |
+
+The service tests run the real `ChatClientAgent` and `FunctionInvokingChatClient` through a fake HTTP handler. They verify direct classification, one and two tool calls, fresh per-complaint history, malformed tool arguments, tool and provider failures, final-output validation, cancellation, and both execution limits. Persistent HTTP 429 and 503 each stopped after three transport calls. Other tests cover the retry allowlist and Polly's timeouts, response disposal, and cancellation.
+
+The project uses `Microsoft.Agents.AI` 1.29.0 and `Microsoft.Extensions.AI` 11.0.1. The agent uses the explicitly configured function-invoking client and sends each turn through the app's OpenAI-compatible `IChatClient`. This retains OpenRouter's strict schema, routing fields, and assistant tool-call metadata. Function error recovery is set to zero, so a failed tool ends the run. No OpenAI SDK transport or SDK retry policy is installed for this path. Polly is the only application HTTP retry policy. .NET's standard HTTP handler still manages its internal connection recovery and protocol fallback. The fake transport checks application attempts and does not exercise that connection-level behavior.
+
+The automated suite used no OpenRouter credentials and made no live calls. [Microsoft Agent Framework](https://www.nuget.org/packages/Microsoft.Agents.AI/1.29.0) · [Microsoft.Extensions.AI](https://www.nuget.org/packages/Microsoft.Extensions.AI/11.0.1) · [.NET HTTP transport source](https://raw.githubusercontent.com/dotnet/runtime/v10.0.0/src/libraries/System.Net.Http/src/System/Net/Http/SocketsHttpHandler/ConnectionPool/HttpConnectionPool.cs)
+
 ## Lesson 6
 
 Final verification on `feature/step-5-agent-loop` with the .NET 10 SDK. The application and test code were at commit `3e1e577`.

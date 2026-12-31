@@ -66,11 +66,13 @@ public sealed class OpenRouterResilienceTests
         Assert.Equal(1, model.Attempts);
     }
 
-    [Fact]
-    public async Task Retry_stops_after_three_attempts()
+    [Theory]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    public async Task Agent_surfaces_polly_exhaustion_after_three_http_attempts(HttpStatusCode status)
     {
         using var model = new FakeModel((_, _, _) =>
-            Task.FromResult(RetryResponse(HttpStatusCode.ServiceUnavailable, TimeSpan.Zero)));
+            Task.FromResult(RetryResponse(status, TimeSpan.Zero)));
         using var client = CreateClient(model);
 
         await Assert.ThrowsAsync<ComplaintAnalysisException>(
@@ -272,10 +274,14 @@ public sealed class OpenRouterResilienceTests
         Assert.Equal(1, model.Attempts);
     }
 
-    private OpenRouterComplaintAnalysisService CreateService(HttpClient client) =>
-        new(client, "openrouter/free", OpenRouterResilience.Create(clock),
-            new ComplaintAgentOptions(), clock, DepartmentGuidanceTool.Lookup,
-            NullLogger<OpenRouterComplaintAnalysisService>.Instance);
+    private OpenRouterComplaintAnalysisService CreateService(HttpClient client)
+    {
+        var options = new ComplaintAgentOptions();
+        var logger = NullLogger<OpenRouterComplaintAnalysisService>.Instance;
+        var chatClient = new OpenRouterChatClient(client, "openrouter/free", OpenRouterResilience.Create(clock),
+            options, logger);
+        return new OpenRouterComplaintAnalysisService(chatClient, options, clock, DepartmentGuidanceTool.Lookup, logger);
+    }
 
     private static HttpClient CreateClient(HttpMessageHandler handler) => new(handler, disposeHandler: false)
     {

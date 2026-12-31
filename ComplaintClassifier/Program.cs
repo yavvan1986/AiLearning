@@ -67,11 +67,15 @@ else
         })
         .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
         .RemoveAllLoggers()
-        .AddTypedClient<IComplaintAnalysisService>((client, services) => new OpenRouterComplaintAnalysisService(
-            client, model, services.GetRequiredService<ResiliencePipeline<HttpResponseMessage>>(),
-            services.GetRequiredService<IOptions<ComplaintAgentOptions>>().Value,
-            services.GetRequiredService<TimeProvider>(), DepartmentGuidanceTool.Lookup,
-            services.GetRequiredService<ILogger<OpenRouterComplaintAnalysisService>>()));
+        .AddTypedClient<IComplaintAnalysisService>((client, services) =>
+        {
+            var options = services.GetRequiredService<IOptions<ComplaintAgentOptions>>().Value;
+            var logger = services.GetRequiredService<ILogger<OpenRouterComplaintAnalysisService>>();
+            var chatClient = new OpenRouterChatClient(client, model,
+                services.GetRequiredService<ResiliencePipeline<HttpResponseMessage>>(), options, logger);
+            return new OpenRouterComplaintAnalysisService(chatClient, options,
+                services.GetRequiredService<TimeProvider>(), DepartmentGuidanceTool.Lookup, logger);
+        });
 }
 
 var app = builder.Build();

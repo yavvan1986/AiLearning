@@ -287,6 +287,43 @@ public sealed class OpenRouterComplaintAnalysisServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_zero_tool_limit_requests_a_final_answer_on_the_first_turn()
+    {
+        model.Respond = async (request, token) =>
+        {
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            Assert.Equal("none", body.RootElement.GetProperty("tool_choice").GetString());
+            return Completion(ValidAnalysis);
+        };
+
+        using var service = CreateService(options: new ComplaintAgentOptions { MaxToolExecutions = 0 },
+            lookup: (_, _) => throw new InvalidOperationException("Unexpected tool call."));
+        var analysis = await service.AnalyzeAsync(Complaint, CancellationToken.None);
+
+        Assert.Equal("billing", analysis.Department);
+        Assert.Equal(1, model.RequestCount);
+    }
+
+    [Fact]
+    public async Task A_new_analysis_starts_without_the_previous_tool_history()
+    {
+        model.Respond = async (request, token) =>
+        {
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            var messages = body.RootElement.GetProperty("messages");
+            Assert.Equal(model.RequestCount == 2 ? 4 : 2, messages.GetArrayLength());
+            return model.RequestCount == 1 ? ToolCompletion() : Completion(ValidAnalysis);
+        };
+
+        using var service = CreateService();
+        await service.AnalyzeAsync(Complaint, CancellationToken.None);
+        var next = await service.AnalyzeAsync(Complaint, CancellationToken.None);
+
+        Assert.Equal("billing", next.Department);
+        Assert.Equal(3, model.RequestCount);
+    }
+
+    [Fact]
     public async Task Does_not_execute_a_replayed_tool_call_id()
     {
         model.Respond = (_, _) => Task.FromResult(ToolCompletion());
@@ -559,10 +596,15 @@ public sealed class OpenRouterComplaintAnalysisServiceTests : IDisposable
 
     private OpenRouterComplaintAnalysisService CreateService(ResiliencePipeline<HttpResponseMessage>? pipeline = null,
         ComplaintAgentOptions? options = null, TimeProvider? clock = null,
-        Func<string, CancellationToken, string>? lookup = null) =>
-        new(httpClient, Model, pipeline ?? ResiliencePipeline<HttpResponseMessage>.Empty,
-            options ?? new ComplaintAgentOptions(), clock ?? TimeProvider.System, lookup ?? DepartmentGuidanceTool.Lookup,
-            NullLogger<OpenRouterComplaintAnalysisService>.Instance);
+        Func<string, CancellationToken, string>? lookup = null)
+    {
+        options ??= new ComplaintAgentOptions();
+        var logger = NullLogger<OpenRouterComplaintAnalysisService>.Instance;
+        var client = new OpenRouterChatClient(httpClient, Model,
+            pipeline ?? ResiliencePipeline<HttpResponseMessage>.Empty, options, logger);
+        return new OpenRouterComplaintAnalysisService(client, options, clock ?? TimeProvider.System,
+            lookup ?? DepartmentGuidanceTool.Lookup, logger);
+    }
 
     private static HttpResponseMessage ToolCompletion(
         string toolName = ToolName, string? arguments = BillingArguments, string role = "assistant",
